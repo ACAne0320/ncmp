@@ -40,6 +40,7 @@ jobs:
         ACTIONS_READ_TOKEN: ${{ github.token }}
         NCMP_PROGRESS: ${{ secrets.NCMP_PROGRESS }}
         WEEKLY_REPORT: ${{ secrets.WEEKLY_REPORT }}
+        SCORE_FIVE_TEST: ${{ secrets.SCORE_FIVE_TEST }}
       run: python ci_progress.py restore
 
     - name: Score with existing cookies
@@ -54,6 +55,7 @@ jobs:
         WAIT_TIME_MIN: ${{ secrets.WAIT_TIME_MIN }}
         WAIT_TIME_MAX: ${{ secrets.WAIT_TIME_MAX }}
         SCORE: ${{ secrets.SCORE }}
+        SCORE_FIVE_TEST: ${{ secrets.SCORE_FIVE_TEST }}
         FULL_EXTRA_TASKS: ${{ secrets.FULL_EXTRA_TASKS }}
         WEEKLY_REPORT: ${{ steps.progress.outputs.enabled == 'true' && secrets.WEEKLY_REPORT || '' }}
       run: python main.py --defer-login
@@ -70,6 +72,7 @@ jobs:
         WAIT_TIME_MIN: ${{ secrets.WAIT_TIME_MIN }}
         WAIT_TIME_MAX: ${{ secrets.WAIT_TIME_MAX }}
         SCORE: ${{ secrets.SCORE }}
+        SCORE_FIVE_TEST: ${{ secrets.SCORE_FIVE_TEST }}
         FULL_EXTRA_TASKS: ${{ secrets.FULL_EXTRA_TASKS }}
         WEEKLY_REPORT: ${{ steps.progress.outputs.enabled == 'true' && secrets.WEEKLY_REPORT || '' }}
         NETEASE_PHONE: ${{ secrets.NETEASE_PHONE }}

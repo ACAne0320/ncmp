@@ -54,8 +54,9 @@ def transfer(action, logger):
     original = os.getenv(NAME, "")
     path = progress_path()
     if not token:
-        if original or os.getenv("WEEKLY_REPORT", "").lower() in ("1", "true", "yes"):
-            raise TaskError("私密进度或周报已启用，但缺少 GH_TOKEN。")
+        if original or any(os.getenv(k, "").strip().lower() in ("1", "true", "yes")
+                           for k in ("WEEKLY_REPORT", "SCORE_FIVE_TEST")):
+            raise TaskError("私密进度、周报或评分对照已启用，但缺少 GH_TOKEN。")
         logger.warning("未配置 GH_TOKEN，进度仅保留在本次运行中。")
         return
     repo = os.environ["GITHUB_REPOSITORY"]

@@ -47,14 +47,22 @@ class Signer:
         self.sign_url = "https://interface.music.163.com/weapi/music/partner/work/evaluate"
 
     def _get_score_and_tag(self, work: dict) -> Tuple[str, str]:
-        """Preserve the existing SCORE strategies, including the fixed-four fallback."""
+        """Only strategies 1 and 2 still depend on the work's name or artist."""
         strategy = int(self.config.get("score", 3))
-        has_english = bool(re.match(r".*[a-zA-Z]", work["name"] + work["authorName"]))
-        score = str(strategy + int(has_english) if strategy in (1, 2, 3) else 4)
+        if strategy in (1, 2):
+            strategy += int(bool(re.match(r".*[a-zA-Z]", work["name"] + work["authorName"])))
+        score = str(strategy if strategy in (1, 2, 3) else 4)
         return score, f"{score}-A-1"
 
-    def sign(self, work: dict, is_extra: bool = False, *, before_send=None) -> Receipt:
-        score, tag = self._get_score_and_tag(work)
+    def sign(self, work: dict, is_extra: bool = False, *, before_send=None, choose_arm=None) -> Receipt:
+        trial = self.config.get("score_five_test", False) is True
+        if trial:
+            if not choose_arm or not before_send:
+                raise TaskError("五档对照缺少可信的当日进度，未提交评分。")
+            score = str(choose_arm(is_extra))
+            tag = f"{score}-A-1"
+        else:
+            score, tag = self._get_score_and_tag(work)
         data = {
             "taskId": self.task_id,
             "workId": work["id"],
@@ -71,7 +79,7 @@ class Signer:
         for attempt in range(2):
             time.sleep(self.config.get_wait_time())
             if before_send:
-                before_send(int(score))
+                before_send(int(score), trial)
             reply = post_action(self.session, self.sign_url, data)
             code = str(reply.get("code"))
             if code == "200":

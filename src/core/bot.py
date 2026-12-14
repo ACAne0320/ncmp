@@ -1,4 +1,5 @@
 from .errors import TaskError
+from .experiment import DAILY_SLOTS
 from .partner import PartnerReader, StopReading
 from .progress import Progress
 from .settlement import update_weekly
@@ -47,8 +48,13 @@ class MusicPartnerBot:
 
     def _daily(self, progress):
         task = DailyTask.from_data(self.daily_data) if self.daily_data is not None else DailyTask.read(self.reader)
+        trial = self.config.get("score_five_test", False)
+        if trial and not self.config.get("full_extra_tasks", True):
+            raise TaskError("五档对照每天需要 15 首额外任务，请启用 FULL_EXTRA_TASKS 或关闭 SCORE_FIVE_TEST。")
+        if trial and task.count > DAILY_SLOTS:
+            raise TaskError("基础任务超过五档对照的每日额度，已停止评分。")
         week, before = balance(self.reader)
-        progress.begin(week, before, task)
+        progress.begin(week, before, task, trial=trial)
         progress.reconcile(task.rows, extra=False)
         if progress.initial and "prior" in progress.day:
             self.logger.info("旧版进度已与当前任务和积分核对。")
@@ -72,7 +78,7 @@ class MusicPartnerBot:
             if week != after_week or after < progress.day["expected"]:
                 raise TaskError("评分已受理，但本周积分增量不足或周次已变化，未重新提交。")
             if "prior" in progress.day and after == progress.day["expected"]:
-                accepted = sum(extra for _, extra in progress.day["ratings"].values())
+                accepted = sum(entry[1] for entry in progress.day["ratings"].values())
                 if accepted + len(progress.day["prior"]) == task.extra_limit:
                     self.logger.info("已确认迁移后全部剩余额度的评分回执和对应积分增量。")
         self.logger.info("基础任务、额外任务和积分已核对。")

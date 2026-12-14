@@ -1,6 +1,7 @@
 import time
 
 from ..errors import TaskError
+from ..experiment import EXTRA_SLOTS
 from ..signer import post_action
 from .daily import checked_rows
 
@@ -14,6 +15,8 @@ class ExtraTask:
 
     def process(self, daily):
         target = daily.extra_limit if self.config.get("full_extra_tasks", True) else min(7, daily.extra_limit)
+        if self.config.get("score_five_test"):
+            target = min(target, EXTRA_SLOTS)
         day = self.progress.day
         if day["extra"] >= target and not day.get("pending"):
             return

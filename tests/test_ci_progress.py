@@ -13,6 +13,7 @@ from nacl.public import PrivateKey, SealedBox
 
 import ci_progress
 import main
+from src.core.experiment import TRIAL_TAG, empty_trial
 from src.core.progress import Progress, progress_path, today
 from tests.test_refresh_cookie import response
 from tests.test_scoring import Partner, row
@@ -110,12 +111,20 @@ class CIProgressTests(unittest.TestCase):
         self.assertTrue(all(req.method == "GET" for req in self.request_log()))
 
     def test_partial_day_round_trip_across_three_isolated_runners_with_replaced_lists(self):
+        self._run_partial_day(trial=False)
+
+    def test_trial_balances_across_encrypted_restores_and_replaced_lists(self):
+        self._run_partial_day(trial=True)
+
+    def _run_partial_day(self, *, trial):
+        os.environ["SCORE_FIVE_TEST"] = "true" if trial else ""
         service = Partner()
 
         def run_score(expected):
             env = {key: os.environ[key] for key in ("GITHUB_ACTIONS", "GITHUB_RUN_ID",
                                                      "GITHUB_RUN_ATTEMPT", "RUNNER_TEMP")}
             env.update(MUSIC_U="private-session", CSRF="private-csrf", FULL_EXTRA_TASKS="",
+                       SCORE_FIVE_TEST=os.environ["SCORE_FIVE_TEST"],
                        WAIT_TIME_MIN="0", WAIT_TIME_MAX="0")
             self.send.reset_mock()
             self.send.side_effect = service.send
@@ -154,6 +163,15 @@ class CIProgressTests(unittest.TestCase):
         self.assertEqual(service.writes, list(range(100, 105)) + [300, 301] + list(range(400, 413)))
         self.assertEqual(len(service.listen), 15)
         self.assertEqual(sum(p.endswith("/week/result/get") for p in service.calls), 1)
+        with Progress.open(service.user) as progress:
+            records = list(progress.day["ratings"].values())
+            self.assertEqual(len(records), 20)
+            if trial:
+                for extra, per_star in ((False, 1), (True, 3)):
+                    for score in range(1, 6):
+                        self.assertEqual(records.count([score, extra, TRIAL_TAG]), per_star)
+            else:
+                self.assertEqual({len(r) for r in records}, {2})
 
     def test_workflow_keeps_progress_and_write_token_out_of_ordinary_scoring(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/auto_score.yml").read_text()
@@ -163,6 +181,7 @@ class CIProgressTests(unittest.TestCase):
         self.assertIn("if: always() && steps.progress.outputs.enabled == 'true'", workflow)
         self.assertIn("github.event.repository.default_branch", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
+        self.assertEqual(workflow.count("SCORE_FIVE_TEST: ${{ secrets.SCORE_FIVE_TEST }}"), 3)
         for key in ("actions/upload-artifact", "actions/cache"):
             self.assertNotIn(key, workflow)
 
@@ -195,6 +214,8 @@ class CIProgressTests(unittest.TestCase):
         del os.environ["GH_TOKEN"]
         self.assertEqual(ci_progress.main("restore"), 0)
         self.assertFalse((self.root / "output").exists())
+        with patch.dict(os.environ, SCORE_FIVE_TEST="true"):
+            self.assertEqual(ci_progress.main("restore"), 1)
         os.environ["NCMP_PROGRESS"] = self.state()
         self.assertEqual(ci_progress.main("restore"), 1)
         self.send.assert_not_called()
@@ -223,19 +244,23 @@ class CIProgressTests(unittest.TestCase):
 
     def test_full_rolling_window_is_below_secret_limit(self):
         with Progress.open(1) as progress:
+            trial = empty_trial()
+            trial["daily"] = {s: [3, 7] for s in "12345"}
+            trial["extra"] = {s: [11, 21] for s in "12345"}
+            progress.data["five_star_archive"] = trial
             for i in range(14):
                 refs = [progress.ref({"id": 1000 + i * 20 + j}) for j in range(20)]
                 progress.days[(today() - timedelta(days=i)).isoformat()] = {
                     "week": "100-4", "task": progress.ref({"id": 22}), "base_done": True, "expected": 150,
-                    "ratings": {r: [4, j >= 5] for j, r in enumerate(refs)},
+                    "ratings": {r: [j % 5 + 1, j >= 5, TRIAL_TAG] for j, r in enumerate(refs)},
                     "observed": refs[5:], "attempted": refs[5:], "extra": 15}
             for i in range(12):
                 progress.weeks[f"{100 + i}-4"] = {
                     "evaluateCount": 140, "accurateCount": 70, "basicIntegral": 161,
                     "accuracyIntegral": 140, "tracked": 140, "notified": True,
-                    "groups": {**{k: [15, 30] for k in "1234"}, "5": [10, 20],
+                    "groups": {**{k: [14, 28] for k in "12345"},
                                "daily": [15, 35], "extra": [55, 105]},
-                    "replay": {"3": [30, 65], "4": [30, 65]}}
+                    "replay": {s: [30, 65] for s in "12345"}, "trial": trial}
             progress.save()
         ci_progress.load_state(progress_path().read_bytes())
         self.assertLess(len(base64.b64encode(progress_path().read_bytes())), ci_progress.MAX_BYTES)

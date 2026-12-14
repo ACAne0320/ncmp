@@ -4,6 +4,7 @@
     "wait_time_min": 15,
     "wait_time_max": 20,
     "score": 3,
+    "score_five_test": false,
     "full_extra_tasks": true,
     "weekly_report": false,
     "notify_email": "您的邮箱地址",

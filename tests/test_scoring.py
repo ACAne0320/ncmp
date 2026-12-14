@@ -12,6 +12,7 @@ import requests
 
 import main
 from src.core.errors import TaskError
+from src.core.experiment import TRIAL_TAG
 from src.core.progress import Progress, legacy_ref, load_state, progress_path, today
 from src.core.signer import Signer
 from tests.test_refresh_cookie import response
@@ -34,6 +35,7 @@ class Partner:
         self.extra_count = 0
         self.calls = []
         self.writes = []
+        self.payloads = []
         self.listen = []
         self.listen_timeout = False
         self.intercept = lambda n, extra: None
@@ -69,6 +71,7 @@ class Partner:
             return response({"code": 200})
         elif path.endswith("/work/evaluate"):
             params = json.loads(req.body)
+            self.payloads.append(params)
             wid = params["workId"]
             is_extra = params.get("extraResource") == "true"
             self.writes.append(wid)
@@ -138,6 +141,186 @@ class ScoreTests(unittest.TestCase):
         self.execute()
         self.assertEqual(len(self.service.writes), 12)
         self.assertEqual(sum(p.endswith("/week/result/get") for p in self.service.calls), 1)
+
+    def test_default_empty_and_explicit_three_are_fixed_even_for_latin_names(self):
+        for setting in (None, "", "3"):
+            with self.subTest(score=setting), tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(os.environ, NCMP_STATE_DIR=folder, SCORE_AB_TEST="true"):
+                if setting is not None:
+                    os.environ["SCORE"] = setting
+                for item in self.service.base + self.service.extra:
+                    item.update(completed=False, score=0)
+                self.service.extra_count = 0
+                self.service.base[0]["work"].update(name="样例", authorName="Demo")
+                self.service.base[1]["work"].update(name="测试", authorName="甲")
+                self.execute()
+                self.assertEqual({p["score"] for p in self.service.payloads}, {"3"})
+                day = next(iter(load_state(progress_path().read_bytes())["days"].values()))
+                self.assertEqual({len(r) for r in day["ratings"].values()}, {2})
+
+    def test_five_star_opt_in_midday_does_not_relabel_old_scores(self):
+        self.execute()
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true")
+        self.execute()
+        day = next(iter(load_state(progress_path().read_bytes())["days"].values()))
+        values = list(day["ratings"].values())
+        self.assertEqual(sum(len(r) == 2 for r in values), 12)
+        enrolled = [r for r in values if len(r) == 3]
+        self.assertEqual(len(enrolled), 8)
+        self.assertCountEqual([r[0] for r in enrolled[:5]], range(1, 6))
+        self.assertEqual(len(self.service.writes), 20)
+
+    def test_trial_assigns_one_daily_and_three_extra_per_star_regardless_of_language(self):
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true", SCORE="4")
+        self.service.limit = 25
+        self.service.extra += [row(i) for i in range(320, 330)]
+        for rows in (self.service.base, self.service.extra):
+            rows[0]["work"].update(name="测试", authorName="甲")
+            rows[1]["work"].update(name="测试", authorName="Demo")
+        public = self.execute() + self.execute()
+        self.assertNotIn("Demo", public)
+        self.assertEqual(len(set(self.service.writes)), 20)
+        self.assertEqual(len(self.service.writes), 20)
+        self.assertEqual(self.service.points, 73)
+        for post in self.service.payloads:
+            self.assertEqual(post["tags"], post["score"] + "-A-1")
+            self.assertNotIn("trial", post)
+        with Progress.open(self.service.user) as progress:
+            ratings = progress.day["ratings"]
+            for extra, rows in ((False, self.service.base), (True, self.service.extra[:15])):
+                entries = [ratings[progress.ref(row["work"])] for row in rows]
+                for i in range(0, len(entries), 5):
+                    self.assertCountEqual(entries[i:i + 5], [[s, extra, TRIAL_TAG] for s in range(1, 6)])
+
+    def test_trial_rejection_and_retry_do_not_advance_the_block(self):
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true")
+        self.service.extra.append(row(315))
+
+        def reject_once(wid, extra):
+            if wid == 300:
+                return {"code": 405, "message": "资源状态异常"}
+            if wid == 301 and self.service.writes.count(301) == 1:
+                return {"code": 405, "message": "频繁"}
+
+        self.service.intercept = reject_once
+        self.execute()
+        scores = [p["score"] for p in self.service.payloads if "extraResource" in p]
+        self.assertEqual(len(set(scores[:3])), 1)
+        self.assertCountEqual(scores[2:], "12345" * 3)
+        self.assertEqual(self.service.extra_count, 15)
+
+    def test_trial_timeout_preserves_assignment_after_restart_with_switch_off(self):
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true")
+
+        def interrupted(wid, extra):
+            if wid == 300:
+                score = int(self.service.payloads[-1]["score"])
+                self.service.extra[0].update(completed=True, score=score)
+                self.service.extra_count += 1
+                self.service.points += 1
+                raise requests.Timeout()
+
+        self.service.intercept = interrupted
+        self.execute(1)
+        with Progress.open(self.service.user) as progress:
+            ref, score, extra, tag = progress.day["pending"]
+            self.assertEqual((extra, tag), (True, TRIAL_TAG))
+        os.environ["SCORE_FIVE_TEST"] = "false"
+        self.execute()
+        with Progress.open(self.service.user) as progress:
+            self.assertEqual(progress.day["ratings"][ref], [score, True, TRIAL_TAG])
+            self.assertEqual(sum(len(r) == 3 for r in progress.day["ratings"].values()), 6)
+        self.assertEqual(self.service.writes.count(300), 1)
+        self.assertEqual({p["score"] for p in self.service.payloads[6:]}, {"3"})
+
+    def test_trial_rejects_invalid_switch_or_too_many_base_slots_before_writing(self):
+        os.environ["SCORE_FIVE_TEST"] = "typo"
+        self.execute(1)
+        os.environ["SCORE_FIVE_TEST"] = "true"
+        self.assertIn("FULL_EXTRA_TASKS", self.execute(1))
+        os.environ["FULL_EXTRA_TASKS"] = "true"
+        self.service.base.append(row(105))
+        self.execute(1)
+        self.assertFalse(self.service.listen)
+        self.assertFalse(self.service.writes)
+
+    def test_trial_respects_manual_acceptances_and_a_reduced_platform_limit(self):
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true")
+        self.service.limit = 9
+        self.service.base[0].update(completed=True, score=1)
+        self.service.extra[0].update(completed=True, score=5)
+        self.service.extra_count = 1
+        self.execute()
+        self.execute()
+        self.assertEqual(self.service.writes, list(range(101, 105)) + list(range(301, 309)))
+        with Progress.open(self.service.user) as progress:
+            self.assertEqual(len(progress.day["ratings"]), 12)
+            self.assertEqual(progress.day["extra"], 9)
+            self.assertNotIn(progress.ref({"id": 100}), progress.day["ratings"])
+            self.assertNotIn(progress.ref({"id": 300}), progress.day["ratings"])
+
+    def test_trial_reissued_works_are_not_rated_again_within_the_same_week(self):
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true")
+        with patch("src.core.progress.today", return_value=date(2026, 1, 5)):
+            self.execute()
+        self.service.extra_count = 0
+        self.service.base = [row(i) for i in range(600, 604)] + [row(300)]
+        self.service.extra = [row(100), row(301)] + [row(i) for i in range(700, 715)]
+        with patch("src.core.progress.today", return_value=date(2026, 1, 6)):
+            self.assertIn("未重复提交", self.execute(1))
+            self.assertEqual(len(self.service.writes), 20)
+            self.service.base[-1] = row(604)
+            self.execute()
+        self.assertEqual(len(self.service.listen), 30)
+        self.assertEqual(len(set(self.service.writes)), 40)
+        self.assertEqual(self.service.writes[-15:], list(range(700, 715)))
+        os.environ["SCORE_FIVE_TEST"] = "false"
+        self.service.base = [row(601)] + [row(800 + i) for i in range(4)]
+        with patch("src.core.progress.today", return_value=date(2026, 1, 7)):
+            self.assertIn("未重复提交", self.execute(1))
+        self.assertEqual(len(self.service.writes), 40)
+
+    def test_trial_week_settles_once_after_opt_out_with_an_untracked_manual_hit(self):
+        os.environ.update(SCORE_FIVE_TEST="true", FULL_EXTRA_TASKS="true", WEEKLY_REPORT="true")
+        self.service.home_week = 1
+        hits = [{"work": {"id": 9999}, "score": 5, "avgScore": 4.8}]
+        for day in range(7):
+            start = 1000 + day * 100
+            self.service.base = [row(start + j) for j in range(5)]
+            self.service.extra = [row(start + 10 + j) for j in range(15)]
+            self.service.extra_count = 0
+            with patch("src.core.progress.today", return_value=date(2026, 1, 5 + day)):
+                self.execute()
+            for tasks, expected in ((self.service.base, 1), (self.service.extra, 3)):
+                self.assertCountEqual([item["score"] for item in tasks], list(range(1, 6)) * expected)
+            # Synthetic outcomes make 5 stars win. A separate hand-rated work must not be counted.
+            for item in self.service.base + self.service.extra:
+                if item["score"] == 5 or (item["score"] == 1 and item in self.service.base):
+                    hits.append({"work": item["work"], "score": item["score"], "avgScore": item["score"]})
+        self.notify.assert_not_called()
+        self.assertEqual(len(set(self.service.writes)), 140)
+        os.environ["SCORE_FIVE_TEST"] = "false"
+        self.service.home_week = 2
+        self.service.points = self.service.extra_count = 0
+        self.service.base = [row(2000 + i) for i in range(5)]
+        self.service.extra = [row(2010 + i) for i in range(15)]
+        self.service.week_report = {"period": 51, "week": 1, "accurateWorks": hits, "evaluation": {
+            "evaluateCount": 141, "accurateCount": 36, "basicIntegral": 161, "accuracyIntegral": 108}}
+        with patch("src.core.progress.today", return_value=date(2026, 1, 12)):
+            public = self.execute() + self.execute()
+        self.assertEqual(len(self.service.writes), 160)
+        self.notify.assert_called_once()
+        email = self.notify.call_args.args[1]
+        for line in ("精准判断 36/141", "5 星 28/28", "7/28", "当前命中率最高"):
+            self.assertIn(line, email)
+            self.assertNotIn(line, public)
+        state = load_state(progress_path().read_bytes())
+        report = state["weeks"]["51-1"]
+        self.assertNotIn("groups", report)
+        self.assertEqual(report["trial"]["daily"], {s: [7 if s in "15" else 0, 7] for s in "12345"})
+        self.assertEqual(report["trial"]["extra"], {s: [21 if s == "5" else 0, 21] for s in "12345"})
+        self.assertEqual(set(tuple(r) for r in state["days"]["2026-01-12"]["ratings"].values()),
+                         {(3, False), (3, True)})
 
     def test_full_option_honors_explicit_server_limit_and_manual_completions(self):
         os.environ["FULL_EXTRA_TASKS"] = "true"
@@ -308,6 +491,8 @@ class ScoreTests(unittest.TestCase):
         state = json.loads(progress_path().read_text())
         day = next(iter(state["days"].values()))
         for change in ({"extra": 0}, {"extra": True}, {"pending": []},
+                       {"ratings": {"a" * 32: [2, False, 4]}}, {"ratings": {"a" * 32: [3, False, "4"]}},
+                       {"pending": ["b" * 32, 3, True, True]}, {"pending": ["b" * 32, 4, False, 3]},
                        {"observed": ["plain-song-id"]}, {"ratings": {"bad": [9, False]}}):
             with self.subTest(fields=list(change)):
                 broken = {**state, "days": {next(iter(state["days"])): {**day, **change}}}
@@ -433,7 +618,7 @@ class ScoreTests(unittest.TestCase):
     def test_original_strategy_ranges(self):
         config = Mock()
         signer = Signer(None, "", None, config)
-        for strategy, expected in [(1, ("1", "2")), (2, ("2", "3")), (3, ("3", "4")), (4, ("4", "4"))]:
+        for strategy, expected in [(1, ("1", "2")), (2, ("2", "3")), (3, ("3", "3")), (4, ("4", "4"))]:
             config.get.return_value = strategy
             values = tuple(signer._get_score_and_tag({"name": t, "authorName": "甲"})[0]
                            for t in ("测试", "测试A"))
@@ -464,8 +649,8 @@ class ScoreTests(unittest.TestCase):
             first = self.service.base[0]["work"]
             first.update(name="测试", authorName="甲")
             hits.extend([{"work": first, "score": 3.0, "avgScore": 2.9},
-                         {"work": self.service.base[1]["work"], "score": 4.0, "avgScore": 4.2},
-                         {"work": self.service.extra[0]["work"], "score": 4.0, "avgScore": 4.1}])
+                         {"work": self.service.base[1]["work"], "score": 3.0, "avgScore": 3.2},
+                         {"work": self.service.extra[0]["work"], "score": 3.0, "avgScore": 3.1}])
             with patch("src.core.progress.today", return_value=date(2026, 1, i + 5)):
                 self.execute()
         self.notify.assert_not_called()
@@ -480,11 +665,11 @@ class ScoreTests(unittest.TestCase):
             public = self.execute() + self.execute()
         self.notify.assert_called_once()
         email = self.notify.call_args.args[1]
-        for line in ("精准判断 21/84", "基础 14/35", "额外 7/49", "3星 7/7", "4星 14/77"):
+        for line in ("精准判断 21/84", "基础 14/35", "额外 7/49", "3星 21/84"):
             self.assertIn(line, email)
             self.assertNotIn(line, public)
         report = json.loads(progress_path().read_text())["weeks"]["51-1"]
         self.assertEqual(report["tracked"], 84)
         self.assertTrue(report["notified"])
-        self.assertEqual(report["replay"], {"3": [7, 21], "4": [14, 84]})
+        self.assertEqual(report["replay"], {s: [21, 84] if s == "3" else [0, 21] for s in "12345"})
         self.assertEqual(len(self.service.writes), 8 * 12)
