@@ -1,92 +1,91 @@
 import hashlib
-from typing import Dict, Tuple, Optional
-from ..utils.logger import Logger
+import logging
+import re
 
-try:
-    from pyncm.apis.login import LoginViaCellphone
-    from pyncm import GetCurrentSession, DumpSessionAsString
-    PYNCM_AVAILABLE = True
-except ImportError:
-    PYNCM_AVAILABLE = False
+import requests
+from pyncm import Session
+from pyncm.apis.login import LoginRefreshToken, LoginViaCellphone
+
+from ..validators.cookie import CookieError, CookiePair, VerificationRequired
+from .logger import Logger
+
+
+# 上游调试日志包含原始手机号、密码摘要和响应，不能让它们进入 Actions。
+logging.getLogger("pyncm.api").disabled = True
+
+
+class AuthError(CookieError):
+    subject = "网易云登录或续期失败"
+
+
+class _AuthSession(Session):
+    http_status = None
+
+    def request(self, method, url, *args, **kwargs):
+        kwargs.setdefault("timeout", (5, 15))
+        kwargs.setdefault("allow_redirects", False)
+        response = super().request(method, url, *args, **kwargs)
+        # 先让 pyncm 解码响应，保留非 2xx 中可能携带的验证码提示。
+        self.http_status = response.status_code
+        return response
+
+
+def _auth_error(action: str, payload) -> CookieError:
+    # pyncm 的 WriteLoginInfo 会直接抛出 Exception(响应字典)。
+    if isinstance(payload, dict):
+        code = str(payload.get("code", ""))
+        message = str(payload.get("message") or payload.get("msg") or "")
+    else:
+        message = str(payload)
+        match = re.search(r"""['"]?code['"]?\s*:\s*['"]?(\d{3,5})\b""", message)
+        code = match.group(1) if match else ""
+
+    if code == "8821" or "行为验证码" in message:
+        return VerificationRequired(action)
+    if action == "登录" and any(text in message for text in ("密码错误", "密码不正确", "密码有误")):
+        return AuthError("网易云提示账号或密码错误，请核对手机号和密码配置。")
+    suffix = f"（返回码 {code}）" if re.fullmatch(r"\d{3,5}", code) else ""
+    return AuthError(f"网易云{action}失败{suffix}，未更新 Secrets，请稍后重试。")
 
 
 class AuthService:
     def __init__(self, logger: Logger):
         self.logger = logger
-        
-        if not PYNCM_AVAILABLE:
-            self.logger.error("pyncm 库未安装，无法使用登录功能")
-            raise ImportError("pyncm 库未安装，请执行 pip install pyncm")
-    
-    def _hash_password(self, password: str) -> str:
-        """将明文密码转换为 MD5 哈希"""
-        return hashlib.md5(password.encode()).hexdigest()
-        
-    def login(self, phone: str, password: str = None, md5_password: str = None) -> Tuple[bool, Optional[Dict[str, str]]]:
-        """
-        通过手机号和密码登录获取 Cookie
-        
-        Args:
-            phone: 手机号
-            password: 明文密码（与md5_password二选一）
-            md5_password: MD5加密后的密码（与password二选一）
-            
-        Returns:
-            (成功状态, Cookie字典)
-        """
-        try:
-            self.logger.info(f"尝试使用 pyncm 登录账号: {phone[:3]}****{phone[-4:]}")
-            
-            # 确定使用哪种密码
-            if md5_password:
-                password_hash = md5_password
-                self.logger.debug("使用提供的MD5密码登录")
-            elif password:
-                password_hash = self._hash_password(password)
-                self.logger.debug("使用明文密码（转换为MD5）登录")
-            else:
-                self.logger.error("未提供密码，无法登录")
-                return False, None
-            
-            # 使用 pyncm 登录
-            result = LoginViaCellphone(phone, passwordHash=password_hash, ctcode=86)
-            
-            # 检查登录结果
-            if result.get("code") != 200:
-                error_msg = result.get("message", "未知错误")
-                self.logger.error(f"登录失败: {error_msg}")
-                return False, None
-            
-            # 获取当前会话
-            session = GetCurrentSession()
-            
-            # 从会话的 cookies 中获取
-            music_u_cookie = session.cookies.get('MUSIC_U')
-            csrf_cookie = session.cookies.get('__csrf')
-            
-            if not music_u_cookie:
-                self.logger.error("未能从会话中获取 MUSIC_U cookie")
-                return False, None
-                
-            if not csrf_cookie:
-                self.logger.error("未能从会话中获取 __csrf cookie")
-                return False, None
-            
-            # 构建返回的 Cookie 字典
-            cookie_dict = {
-                "Cookie_MUSIC_U": music_u_cookie,
-                "Cookie___csrf": csrf_cookie
-            }
-            
-            self.logger.info("登录成功并获取Cookie")
-            self.logger.debug(f"成功获取MUSIC_U: {music_u_cookie[:10]}... 和 __csrf: {csrf_cookie}")
-            
-            # 记录会话信息（可选，用于调试）
-            session_string = DumpSessionAsString(session)
-            self.logger.debug(f"会话信息: {session_string[:50]}...")
-            
-            return True, cookie_dict
-            
-        except Exception as e:
-            self.logger.error(f"pyncm 登录过程发生异常: {str(e)}")
-            return False, None
+
+    def login(self, phone: str, password: str = None, md5_password: str = None) -> CookiePair:
+        if not phone or not (md5_password or password):
+            raise AuthError(
+                "Cookie 缺失或已失效。请更新 MUSIC_U 和 CSRF，或配置 NETEASE_PHONE "
+                "以及 NETEASE_MD5_PASSWORD 或 NETEASE_PASSWORD。"
+            )
+        self.logger.info("尝试一次手机号登录")
+        digest = md5_password or hashlib.md5(password.encode()).hexdigest()
+        return self._request("登录", lambda: LoginViaCellphone(phone, passwordHash=digest, ctcode=86))
+
+    def refresh(self, current: CookiePair) -> CookiePair:
+        self.logger.info("使用现有 Cookie 请求续期，不提交账号密码")
+        return self._request("续期", LoginRefreshToken, current)
+
+    @staticmethod
+    def _request(action, call, current=None) -> CookiePair:
+        # 每次请求独立持有 Cookie，避免把旧会话的字段当作新登录的返回值。
+        with _AuthSession() as session:
+            if current:
+                current.apply(session)
+                session.csrf_token = current.csrf
+            try:
+                result = call()
+            except requests.RequestException as exc:
+                raise AuthError(f"网易云{action}请求失败，请稍后重试。") from exc
+            except Exception as exc:
+                raise _auth_error(action, exc.args[0] if exc.args else None) from exc
+            if not isinstance(result, dict) or result.get("code") != 200:
+                raise _auth_error(action, result)
+            if session.http_status != 200:
+                raise AuthError(f"网易云{action}失败（HTTP {session.http_status}），请稍后重试。")
+
+            # 续期响应可以只轮换其中一个字段，其余沿用该会话中的值。
+            jar = session.cookies.get_dict()
+            if not jar.get("MUSIC_U") or not jar.get("__csrf"):
+                raise AuthError(f"网易云{action}未返回完整 Cookie，未更新 Secrets。")
+            return CookiePair(jar["MUSIC_U"], jar["__csrf"])

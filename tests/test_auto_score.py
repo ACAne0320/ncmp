@@ -1,4 +1,7 @@
-import logging
+"""仅供手动验证本地配置和邮件，离线测试不应访问真实服务。"""
+
+__test__ = False
+
 import os
 import sys
 
@@ -10,7 +13,7 @@ import requests
 from src.utils.config import Config
 from src.utils.logger import Logger
 from src.utils.notification import NotificationService
-from src.validators.cookie import CookieValidator
+from src.validators.cookie import CookiePair, CookieValidator
 
 
 def test_config():
@@ -21,9 +24,7 @@ def test_config():
         
         # 打印配置信息（隐藏敏感信息）
         print("\n当前配置信息:")
-        print(f"  MUSIC_U: {config.get('Cookie_MUSIC_U')[:20]}...（已隐藏）")
-        print(f"  __csrf: {config.get('Cookie___csrf')}")
-        print(f"  通知邮箱: {config.get('notify_email')}")
+        print(f"  已配置通知邮箱: {bool(config.get('notify_email'))}")
         print(f"  SMTP服务器: {config.get('smtp_server')}:{config.get('smtp_port')}")
         print(f"  等待时间: {config.get('wait_time_min')}~{config.get('wait_time_max')}秒")
         
@@ -34,7 +35,7 @@ def test_config():
         
         return config
     except Exception as e:
-        print(f"❌ 配置测试失败: {str(e)}")
+        print(f"❌ 配置测试失败: {type(e).__name__}")
         raise
 
 def test_cookie(config):
@@ -42,8 +43,7 @@ def test_cookie(config):
     try:
         logger = Logger()
         session = requests.Session()
-        session.cookies.set("MUSIC_U", config.get("Cookie_MUSIC_U"))
-        session.cookies.set("__csrf", config.get("Cookie___csrf"))
+        CookiePair.from_config(config).apply(session)
         
         print("\n验证Cookie...")
         validator = CookieValidator(session, logger)
@@ -56,7 +56,7 @@ def test_cookie(config):
             print(f"❌ Cookie验证失败: {message}")
             raise ValueError(message)
     except Exception as e:
-        print(f"❌ Cookie测试失败: {str(e)}")
+        print(f"❌ Cookie测试失败: {type(e).__name__}")
         raise
 
 def test_notification(config, logger):
@@ -67,22 +67,23 @@ def test_notification(config, logger):
         return notifier
         
     print("\n通知服务配置:")
-    print(f"  邮箱: {config.get('notify_email')}")
     print(f"  SMTP服务器: {config.get('smtp_server')}:{config.get('smtp_port')}")
     print("\n正在测试邮件发送...")
     
     try:
-        notifier.send_notification(
+        sent = notifier.send_notification(
             "网易云音乐合伙人 - 测试邮件",
             "这是一封测试邮件，如果你收到这封邮件，说明通知服务配置正确。\n\n"
             "当前配置:\n"
             f"- SMTP服务器: {config.get('smtp_server')}:{config.get('smtp_port')}\n"
             f"- 发送邮箱: {config.get('notify_email')}"
         )
+        if not sent:
+            return None
         print("✅ 通知服务测试成功，请检查邮箱")
         return notifier
     except Exception as e:
-        print(f"❌ 通知服务测试失败: {str(e)}")
+        print(f"❌ 通知服务测试失败: {type(e).__name__}")
         return None
 
 def main():
@@ -109,10 +110,10 @@ def main():
         print("您可以运行 python main.py 开始执行任务")
             
     except Exception as e:
-        print(f"❌ 测试过程出错: {str(e)}")
+        print(f"❌ 测试过程出错: {type(e).__name__}")
         return False
     
     return True
 
 if __name__ == "__main__":
-    main() 
+    raise SystemExit(0 if main() else 1)

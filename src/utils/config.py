@@ -1,7 +1,7 @@
 import json
 import os
 import random
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 
 class Config:
@@ -9,13 +9,18 @@ class Config:
         self.config_data: Dict = self._load_config()
     
     def _load_config(self) -> Dict:
-        if self._check_env_variables():
-            return self._load_from_env()
-        return self._load_from_file()
+        config = self._load_from_env() if self._check_env_variables() else self._load_from_file()
+        # 两种配置来源都允许使用环境变量覆盖自动登录和 Secrets 写入凭据。
+        for key in ("NETEASE_PHONE", "NETEASE_PASSWORD", "NETEASE_MD5_PASSWORD", "GH_TOKEN", "GH_REPO"):
+            if os.getenv(key):
+                config[key.lower()] = os.environ[key]
+        return config
     
     def _check_env_variables(self) -> bool:
-        required_vars = ["MUSIC_U", "CSRF"]
-        return all(os.getenv(var) for var in required_vars)
+        # Actions 会把未设置的 Secret 传为空串。此时仍应走环境变量和恢复流程。
+        return os.getenv("GITHUB_ACTIONS") == "true" or all(
+            os.getenv(name) for name in ("MUSIC_U", "CSRF")
+        )
     
     def _load_from_env(self) -> Dict:
         config = {}
@@ -42,20 +47,6 @@ class Config:
         if full_extra_tasks := os.getenv("FULL_EXTRA_TASKS"):
             config["full_extra_tasks"] = full_extra_tasks.lower() in ("1", "true", "yes")
             
-        # 自动登录相关配置
-        if phone := os.getenv("NETEASE_PHONE"):
-            config["netease_phone"] = phone
-        if password := os.getenv("NETEASE_PASSWORD"):
-            config["netease_password"] = password
-        if md5_password := os.getenv("NETEASE_MD5_PASSWORD"):
-            config["netease_md5_password"] = md5_password
-            
-        # GitHub相关配置
-        if gh_token := os.getenv("GH_TOKEN"):
-            config["gh_token"] = gh_token
-        if gh_repo := os.getenv("GH_REPO"):
-            config["gh_repo"] = gh_repo
-            
         config.setdefault("wait_time_min", 15)
         config.setdefault("wait_time_max", 20)
         config.setdefault("score", 3)  # 默认使用3-4分策略
@@ -75,7 +66,7 @@ class Config:
             return config
             
         except Exception as e:
-            raise RuntimeError(f"配置加载失败: {str(e)}")
+            raise RuntimeError("无法加载 config/setting.json") from e
             
     def _validate_config(self, config: Dict) -> None:
         required_keys = ["Cookie_MUSIC_U", "Cookie___csrf"]

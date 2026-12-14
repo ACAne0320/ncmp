@@ -2,7 +2,6 @@ import smtplib
 import ssl
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from typing import Optional
 
 from .config import Config
 from .logger import Logger
@@ -44,7 +43,7 @@ class NotificationService:
         try:
             self.logger.debug(f"尝试使用 SSL 连接到 {smtp_server}:{smtp_ssl_port}")
             context = ssl.create_default_context()
-            with smtplib.SMTP_SSL(smtp_server, smtp_ssl_port, context=context) as server:
+            with smtplib.SMTP_SSL(smtp_server, smtp_ssl_port, context=context, timeout=15) as server:
                 server.login(notify_email, email_password)
                 server.send_message(msg)
 
@@ -52,15 +51,15 @@ class NotificationService:
                 self.logger.info(f"通知邮件通过 SSL 发送成功: {subject}")
         except Exception as ssl_error:
             if not email_sent_successfully:
-                self.logger.debug(f"SSL 连接或发送失败，将尝试使用 TLS: {str(ssl_error)}")
+                self.logger.debug(f"SSL 连接或发送失败，将尝试使用 TLS: {type(ssl_error).__name__}")
             else:
-                self.logger.warning(f"SSL 连接在邮件发送后出现错误 (可能在关闭连接时): {str(ssl_error)}. 由于邮件已发送，不再尝试 TLS。")
+                self.logger.warning(f"SSL 连接在邮件发送后出现错误 (可能在关闭连接时): {type(ssl_error).__name__}. 由于邮件已发送，不再尝试 TLS。")
 
         # 如果 SSL 尝试没有成功发送邮件，则尝试 TLS
         if not email_sent_successfully:
             try:
                 self.logger.debug(f"尝试使用 TLS 连接到 {smtp_server}:{smtp_tls_port}")
-                with smtplib.SMTP(smtp_server, smtp_tls_port) as server: 
+                with smtplib.SMTP(smtp_server, smtp_tls_port, timeout=15) as server:
                     server.ehlo()
                     server.starttls()
                     server.ehlo()
@@ -72,8 +71,8 @@ class NotificationService:
 
             except Exception as tls_error:
                 if not email_sent_successfully:
-                    self.logger.error(f"尝试使用 TLS 连接或发送失败: {str(tls_error)}")
+                    self.logger.error(f"尝试使用 TLS 连接或发送失败: {type(tls_error).__name__}")
                 else:
-                    self.logger.warning(f"TLS 连接在邮件发送后出现错误 (可能在关闭连接时): {str(tls_error)}.")
+                    self.logger.warning(f"TLS 连接在邮件发送后出现错误 (可能在关闭连接时): {type(tls_error).__name__}.")
 
         return email_sent_successfully

@@ -1,5 +1,3 @@
-from typing import Dict
-
 import requests
 
 from ..utils.config import Config
@@ -13,14 +11,9 @@ class MusicPartnerBot:
         self.config = config
         self.logger = logger
         self.session = session
-        self.api = {
-            "user_info": "https://music.163.com/api/nuser/account/get",
-        }
 
     def run(self) -> bool:
         try:
-            self._verify_user()
-            
             # 处理基础评分任务
             daily_task = DailyTask(self.session, self.logger, self.config)
             complete, task_data = daily_task._get_daily_tasks()
@@ -34,20 +27,5 @@ class MusicPartnerBot:
             return True
             
         except Exception as e:
-            self.logger.error(f"执行失败: {str(e)}")
+            self.logger.error(f"执行失败: {type(e).__name__}")
             return False
-
-    def _verify_user(self) -> None:
-        """验证用户信息"""
-        try:
-            self.logger.info("开始验证用户信息...")
-            response = self.session.get(url=self.api["user_info"]).json()
-            
-            profile = response.get("profile")
-            if profile:
-                self.logger.info(f'用户名: {profile["nickname"]}')
-            else:
-                raise RuntimeError("获取用户信息失败")
-                
-        except Exception as e:
-            raise RuntimeError(f"验证用户信息失败: {str(e)}") 

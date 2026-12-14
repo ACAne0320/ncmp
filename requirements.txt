@@ -1,4 +1,4 @@
 requests>=2.25.0
 pycryptodome>=3.9.0
 PyNaCl>=1.4.0
-git+https://github.com/lmc2007/pyncmfork.git
+git+https://github.com/lmc2007/pyncmfork.git@cd2c4e52a76a02259d322c8bbd56d050510fdd88

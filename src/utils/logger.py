@@ -1,15 +1,16 @@
 import logging
-from typing import Optional
 
 
 class Logger:
-    def __init__(self, log_level: Optional[int] = logging.DEBUG):
+    def __init__(self, log_level: int = logging.INFO):
         # 配置日志格式
         logging.basicConfig(
             level=log_level,
             format='%(asctime)s - %(levelname)s - %(message)s',
             datefmt='%Y-%m-%d %H:%M:%S'
         )
+        # urllib3 的调试日志可能包含带 csrf_token 的完整请求 URL。
+        logging.getLogger("urllib3").setLevel(logging.WARNING)
         self.logger = logging.getLogger(__name__)
 
     def debug(self, message: str) -> None:

@@ -1,114 +1,69 @@
 import base64
-import json
-import os
-from typing import Dict, Optional
+from typing import Dict
 
-import nacl.encoding
 import nacl.public
 import requests
 
-from ..utils.logger import Logger
+from .logger import Logger
 
 
 class GitHubService:
-    def __init__(self, logger: Logger):
+    def __init__(self, logger: Logger, token: str, repo: str):
         self.logger = logger
-        self.api_base = "https://api.github.com"
-        self.token = os.environ.get("GH_TOKEN")
-        self.repo_owner = os.environ.get("GH_REPO").split("/")[0]
-        self.repo_name = os.environ.get("GH_REPO", "").split("/")[-1]
-        
-        if not self.token:
-            raise ValueError("GitHub Token未设置，无法更新Secrets")
-        
-        if not self.repo_owner or not self.repo_name:
-            raise ValueError("GitHub仓库信息不完整")
-            
+        self.url = f"https://api.github.com/repos/{repo}/actions/secrets"
         self.headers = {
-            "Authorization": f"token {self.token}",
-            "Accept": "application/vnd.github.v3+json"
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github+json",
         }
-        
-    def get_public_key(self) -> Optional[Dict]:
-        """获取仓库的公钥，用于加密secrets"""
+
+    def _put(self, name: str, value: str, key: dict) -> bool:
+        box = nacl.public.SealedBox(nacl.public.PublicKey(base64.b64decode(key["key"])))
+        payload = {
+            "encrypted_value": base64.b64encode(box.encrypt(value.encode())).decode(),
+            "key_id": key["key_id"],
+        }
         try:
-            url = f"{self.api_base}/repos/{self.repo_owner}/{self.repo_name}/actions/secrets/public-key"
-            response = requests.get(url, headers=self.headers)
-            
-            if response.status_code != 200:
-                self.logger.error(f"获取公钥失败: {response.status_code} - {response.text}")
-                return None
-                
-            return response.json()
-        except Exception as e:
-            self.logger.error(f"获取公钥时出错: {str(e)}")
-            return None
-    
-    def encrypt_secret(self, public_key: str, public_key_id: str, secret_value: str) -> Dict:
-        """使用仓库的公钥加密secret值"""
-        try:
-            # 解码公钥
-            public_key_bytes = base64.b64decode(public_key)
-            
-            # 创建加密盒
-            box = nacl.public.SealedBox(nacl.public.PublicKey(public_key_bytes))
-            
-            # 加密值
-            encrypted = box.encrypt(secret_value.encode("utf-8"))
-            encrypted_value = base64.b64encode(encrypted).decode("utf-8")
-            
-            return {
-                "encrypted_value": encrypted_value,
-                "key_id": public_key_id
-            }
-        except Exception as e:
-            self.logger.error(f"加密secret时出错: {str(e)}")
-            raise
-    
-    def update_secret(self, secret_name: str, secret_value: str) -> bool:
-        """更新GitHub仓库中的secret"""
-        try:
-            # 获取公钥
-            key_data = self.get_public_key()
-            if not key_data:
-                return False
-                
-            # 加密secret值
-            encrypted_data = self.encrypt_secret(
-                key_data["key"],
-                key_data["key_id"],
-                secret_value
+            response = requests.put(
+                f"{self.url}/{name}",
+                headers=self.headers,
+                json=payload,
+                timeout=(5, 15),
+                allow_redirects=False,
             )
-            
-            # 更新secret
-            url = f"{self.api_base}/repos/{self.repo_owner}/{self.repo_name}/actions/secrets/{secret_name}"
-            payload = {
-                "encrypted_value": encrypted_data["encrypted_value"],
-                "key_id": encrypted_data["key_id"]
-            }
-            
-            response = requests.put(url, headers=self.headers, json=payload)
-            
-            if response.status_code not in (201, 204):
-                self.logger.error(f"更新secret '{secret_name}'失败: {response.status_code} - {response.text}")
-                return False
-                
-            self.logger.info(f"成功更新secret: {secret_name}")
-            return True
-            
-        except Exception as e:
-            self.logger.error(f"更新secret '{secret_name}'时出错: {str(e)}")
+        except requests.RequestException:
+            self.logger.error(f"写入 {name} 时无法连接 GitHub")
             return False
-    
-    def update_cookies(self, cookies: Dict[str, str]) -> bool:
-        """更新Cookie相关的secrets"""
+        if response.status_code not in (201, 204):
+            self.logger.error(f"写入 {name} 失败（HTTP {response.status_code}）")
+            return False
+        return True
+
+    def update_cookies(self, cookies: Dict[str, str], previous: Dict[str, str]) -> bool:
+        if not cookies.get("MUSIC_U") or not cookies.get("CSRF"):
+            self.logger.error("拒绝写入不完整的 Cookie")
+            return False
+        changes = [name for name in ("MUSIC_U", "CSRF") if cookies[name] != previous.get(name)]
+        if not changes:
+            return True
         try:
-            results = []
-            for key, value in cookies.items():
-                result = self.update_secret(key, value)
-                results.append(result)
-                
-            return all(results)
-        except Exception as e:
-            self.logger.error(f"更新Cookies时出错: {str(e)}")
+            response = requests.get(
+                f"{self.url}/public-key", headers=self.headers, timeout=(5, 15), allow_redirects=False
+            )
+            if response.status_code != 200:
+                self.logger.error(f"读取 GitHub 公钥失败（HTTP {response.status_code}）")
+                return False
+            key = response.json()
+            for name in changes:
+                if not self._put(name, cookies[name], key):
+                    # GitHub 的两次写入不是事务。第二次失败时尽量恢复第一项。
+                    if name != changes[0]:
+                        first = changes[0]
+                        if previous.get(first) and self._put(first, previous[first], key):
+                            self.logger.warning(f"已恢复 {first} 的旧值")
+                        else:
+                            self.logger.error("无法恢复第一项，请检查两项 Secrets 是否来自同一次登录")
+                    return False
+            return True
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            self.logger.error("无法读取 GitHub 公钥或加密 Cookie")
             return False

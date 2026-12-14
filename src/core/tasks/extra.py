@@ -1,5 +1,3 @@
-import json
-import random
 import time
 from typing import Dict, List, Tuple
 
@@ -45,7 +43,6 @@ class ExtraTask:
                     break
                     
                 try:
-                    work_name = task['work']['name']
                     self._process_single_task(task, task_id)
                     # 只有在没有抛出异常时才增加成功计数
                     success_count += 1
@@ -58,7 +55,7 @@ class ExtraTask:
                         time.sleep(delay)
                         
                 except Exception as e:
-                    self.logger.warning(f"处理歌曲 {task['work']['name']} 失败，尝试下一个: {str(e)}")
+                    self.logger.warning(f"处理歌曲 {task['work']['name']} 失败，尝试下一个: {type(e).__name__}")
                     continue
 
             self.logger.info(f"额外评分任务处理完成，成功评分 {success_count} 首")
@@ -67,7 +64,7 @@ class ExtraTask:
                 self.logger.warning(f"未能完成所有额外评分任务，仅完成 {success_count}/{remaining_tasks} 个")
 
         except Exception as e:
-            self.logger.error(f"处理额外评分任务时出错: {str(e)}")
+            self.logger.error(f"处理额外评分任务时出错: {type(e).__name__}")
             raise
 
     def _get_extra_tasks(self) -> Tuple[List[Dict], int]:
@@ -79,7 +76,7 @@ class ExtraTask:
             ).json()
 
             if response["code"] != 200:
-                raise RuntimeError(f"获取额外任务失败: {response.get('message', '未知错误')}")
+                raise RuntimeError("获取额外任务失败")
 
             extra_tasks = response["data"]
             completed_tasks = [t for t in extra_tasks if t['completed']]
@@ -89,7 +86,7 @@ class ExtraTask:
             return uncompleted_tasks, len(completed_tasks)
 
         except Exception as e:
-            self.logger.error(f"获取额外任务列表失败: {str(e)}")
+            self.logger.error(f"获取额外任务列表失败: {type(e).__name__}")
             raise
 
     def _process_single_task(self, task: Dict, task_id: str) -> None:
@@ -104,7 +101,7 @@ class ExtraTask:
             signer.sign(work, is_extra=True)
 
         except Exception as e:
-            self.logger.error(f"处理额外任务失败 - {work['name']}: {str(e)}")
+            self.logger.error(f"处理额外任务失败 - {work['name']}: {type(e).__name__}")
             raise
 
     def _report_listen(self, work: Dict) -> None:
@@ -134,10 +131,10 @@ class ExtraTask:
             ).json()
 
             if response["code"] != 200:
-                raise RuntimeError(f"上报听歌记录失败: {response.get('message', '未知错误')}")
+                raise RuntimeError("上报听歌记录失败")
             else:
                 self.logger.info(f"歌曲 {work['name']} 听歌记录上报成功")
 
         except Exception as e:
-            self.logger.error(f"上报听歌记录失败: {str(e)}")
+            self.logger.error(f"上报听歌记录失败: {type(e).__name__}")
             raise
