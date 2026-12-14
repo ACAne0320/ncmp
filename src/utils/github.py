@@ -38,6 +38,19 @@ class GitHubService:
             return False
         return True
 
+    def get_public_key(self):
+        response = requests.get(
+            f"{self.url}/public-key", headers=self.headers, timeout=(5, 15), allow_redirects=False
+        )
+        if response.status_code != 200:
+            self.logger.error(f"读取 GitHub 公钥失败（HTTP {response.status_code}）")
+            return None
+        return response.json()
+
+    def save_progress(self, encoded: str) -> bool:
+        key = self.get_public_key()
+        return key is not None and self._put("NCMP_PROGRESS", encoded, key)
+
     def update_cookies(self, cookies: Dict[str, str], previous: Dict[str, str]) -> bool:
         if not cookies.get("MUSIC_U") or not cookies.get("CSRF"):
             self.logger.error("拒绝写入不完整的 Cookie")
@@ -46,13 +59,9 @@ class GitHubService:
         if not changes:
             return True
         try:
-            response = requests.get(
-                f"{self.url}/public-key", headers=self.headers, timeout=(5, 15), allow_redirects=False
-            )
-            if response.status_code != 200:
-                self.logger.error(f"读取 GitHub 公钥失败（HTTP {response.status_code}）")
+            key = self.get_public_key()
+            if key is None:
                 return False
-            key = response.json()
             for name in changes:
                 if not self._put(name, cookies[name], key):
                     # GitHub 的两次写入不是事务。第二次失败时尽量恢复第一项。

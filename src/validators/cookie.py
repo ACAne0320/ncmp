@@ -88,9 +88,11 @@ class CookieValidator:
                 return False
         raise CookieError("网易云未返回明确的登录状态，请稍后重试。")
 
-    def check_task_access(self) -> None:
-        if self._get("task_data").get("code") != 200:
+    def check_task_access(self):
+        reply = self._get("task_data")
+        if reply.get("code") != 200:
             raise CookieError("登录有效，但无法访问音乐合伙人任务，请检查账号权限或稍后重试。")
+        return reply.get("data")
 
     def validate(self) -> Tuple[bool, str]:
         try:

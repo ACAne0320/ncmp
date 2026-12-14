@@ -30,6 +30,7 @@ class Config:
         config["Cookie___csrf"] = os.getenv("CSRF")
         
         # 可选的环境变量
+        config["weekly_report"] = os.getenv("WEEKLY_REPORT", "").lower() in ("1", "true", "yes")
         if notify_email := os.getenv("NOTIFY_EMAIL"):
             config["notify_email"] = notify_email
         if email_password := os.getenv("EMAIL_PASSWORD"):
@@ -44,8 +45,9 @@ class Config:
             config["wait_time_max"] = float(wait_max)
         if score := os.getenv("SCORE"):
             config["score"] = int(score)
-        if full_extra_tasks := os.getenv("FULL_EXTRA_TASKS"):
-            config["full_extra_tasks"] = full_extra_tasks.lower() in ("1", "true", "yes")
+        # Actions 把未配置的 Secret 传为空串，和省略配置一样采用默认上限。
+        full = os.getenv("FULL_EXTRA_TASKS", "").strip().lower()
+        config["full_extra_tasks"] = not full or full in ("1", "true", "yes")
             
         config.setdefault("wait_time_min", 15)
         config.setdefault("wait_time_max", 20)
@@ -80,7 +82,10 @@ class Config:
         config.setdefault("smtp_server", "smtp.gmail.com")
         config.setdefault("smtp_port", 465)
         config.setdefault("score", 3)
-        config.setdefault("full_extra_tasks", False)
+        config.setdefault("full_extra_tasks", True)
+        config.setdefault("weekly_report", False)
+        if any(type(config.get(k)) is not bool for k in ("weekly_report", "full_extra_tasks")):
+            raise ValueError("任务开关必须是 JSON 布尔值")
 
     def get(self, key: str, default: Any = None) -> Any:
         """获取配置项"""

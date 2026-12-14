@@ -18,15 +18,18 @@ def main(*, defer_login: bool = False, recover: bool = False) -> int:
         config = Config()
         notifier = NotificationService(config, logger)
         saved = True
+        daily_data = None
         with requests.Session() as session:
             if recover:
+                task = CookieRefreshTask(config, logger, notifier)
                 try:
-                    CookieRefreshTask(config, logger, notifier).execute(session, renew=False)
+                    task.execute(session, renew=False)
                 except CookieSaveError as exc:
                     # 当前会话已经通过验证。继续当天评分，最终仍报告写入失败。
                     logger.error(str(exc))
                     notifier.send_notification(f"网易云音乐合伙人 - {exc.subject}", str(exc))
                     saved = False
+                user_id = task.user_id
             else:
                 CookiePair.from_config(config).apply(session)
                 validator = CookieValidator(session, logger)
@@ -38,12 +41,15 @@ def main(*, defer_login: bool = False, recover: bool = False) -> int:
                         logger.info("Cookie 缺失或已失效，转交自动恢复步骤")
                         return 0
                     raise CookieError("Cookie 缺失或已失效，请更新 MUSIC_U 和 CSRF。")
-                validator.check_task_access()
+                daily_data = validator.check_task_access()
+                user_id = validator.user_id
 
-            if MusicPartnerBot(config, logger, session).run():
+            bot = MusicPartnerBot(config, logger, session, user_id=user_id, notifier=notifier,
+                                  daily_data=daily_data)
+            if bot.run():
                 logger.info("✅ 评分执行成功")
                 return 0 if saved else 1
-            subject, message = "执行失败提醒", "评分任务失败，请检查日志。"
+            subject, message = "执行失败提醒", bot.failure or "评分任务失败，请检查日志。"
     except CookieError as exc:
         subject, message = exc.subject, str(exc)
     except Exception as exc:

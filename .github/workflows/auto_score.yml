@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ncmp-cookie
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   score:
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
 
     steps:
@@ -31,6 +33,15 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
 
+    - name: Restore private progress
+      id: progress
+      env:
+        GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        ACTIONS_READ_TOKEN: ${{ github.token }}
+        NCMP_PROGRESS: ${{ secrets.NCMP_PROGRESS }}
+        WEEKLY_REPORT: ${{ secrets.WEEKLY_REPORT }}
+      run: python ci_progress.py restore
+
     - name: Score with existing cookies
       id: score
       env:
@@ -44,6 +55,7 @@ jobs:
         WAIT_TIME_MAX: ${{ secrets.WAIT_TIME_MAX }}
         SCORE: ${{ secrets.SCORE }}
         FULL_EXTRA_TASKS: ${{ secrets.FULL_EXTRA_TASKS }}
+        WEEKLY_REPORT: ${{ steps.progress.outputs.enabled == 'true' && secrets.WEEKLY_REPORT || '' }}
       run: python main.py --defer-login
 
     - name: Restore expired login and score
@@ -59,9 +71,18 @@ jobs:
         WAIT_TIME_MAX: ${{ secrets.WAIT_TIME_MAX }}
         SCORE: ${{ secrets.SCORE }}
         FULL_EXTRA_TASKS: ${{ secrets.FULL_EXTRA_TASKS }}
+        WEEKLY_REPORT: ${{ steps.progress.outputs.enabled == 'true' && secrets.WEEKLY_REPORT || '' }}
         NETEASE_PHONE: ${{ secrets.NETEASE_PHONE }}
         NETEASE_PASSWORD: ${{ secrets.NETEASE_PASSWORD }}
         NETEASE_MD5_PASSWORD: ${{ secrets.NETEASE_MD5_PASSWORD }}
         GH_TOKEN: ${{ secrets.GH_TOKEN }}
         GH_REPO: ${{ github.repository }}
       run: python main.py --recover
+
+    - name: Save private progress even after partial failure
+      if: always() && steps.progress.outputs.enabled == 'true'
+      env:
+        GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        ACTIONS_READ_TOKEN: ${{ github.token }}
+        NCMP_PROGRESS: ${{ secrets.NCMP_PROGRESS }}
+      run: python ci_progress.py save
