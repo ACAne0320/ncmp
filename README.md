@@ -12,10 +12,9 @@ ncmp(NetEase Cloud Music Partner/网易云音乐合伙人)
 - 便捷的部署方式
   - 支持本地手动运行
   - 支持 GitHub Actions 自动执行
-- 完善的通知机制
-  - Cookie 失效自动发送邮件提醒
-- 一次配置持续使用
-  - 支持自动登录账号并刷新Cookie，基于[pyncm](https://github.com/mos9527/pyncm)库
+- 每周使用现有 Cookie 请求续期，每天评分前检查登录状态
+- 配置登录凭据后，Cookie 失效时可自动登录并继续当天评分
+- 可选邮件通知，区分行为验证码、登录失败、接口异常和 GitHub 写入失败
 
 ## 使用前准备
 
@@ -28,58 +27,23 @@ ncmp(NetEase Cloud Music Partner/网易云音乐合伙人)
 3. 切换到 Network（网络）选项卡
 4. 刷新页面，在请求中找到 cookie 中的 `MUSIC_U` 和 `__csrf` 值
 
-### Cookie自动刷新配置（可选）
+### Cookie 自动刷新配置（可选）
 
-为了让Cookie自动刷新功能正常工作，您需要创建一个具有特定权限的GitHub Personal Access Token (PAT)。以下是详细步骤：
+已有 `MUSIC_U` 和 `CSRF` 就可以运行 Auto Score。若希望自动续期和恢复登录，按下面的步骤配置。已经配置过自动刷新的仓库可以沿用原有 Secrets。
 
-#### 1. 创建GitHub Personal Access Token
+1. 在 [GitHub 令牌设置](https://github.com/settings/personal-access-tokens/new) 创建细粒度令牌，仅选择自己的 ncmp 仓库，授予仓库 **Secrets** 的 **Read and write** 权限。把令牌保存为仓库 Actions Secret `GH_TOKEN`。详见 [GitHub 的仓库 Secret 写入权限说明](https://docs.github.com/en/rest/actions/secrets#create-or-update-a-repository-secret)。
+2. 如需在 Cookie 失效后自动登录，添加 `NETEASE_PHONE` 和以下两项中的一项。
+   - `NETEASE_MD5_PASSWORD` 是密码的 MD5 摘要。两项同时存在时优先使用它。
+   - `NETEASE_PASSWORD` 是明文密码，脚本在本地计算 MD5。摘要同样可以用于登录，两者均需保密。
+3. 在 Actions 中启用 **Refresh Cookie** 和 **Auto Score**。可以手动运行 Refresh Cookie 验证配置，成功时可能更新仓库 Secrets。
 
-1. 登录您的 GitHub 账号
-2. 访问 [Token设置页面](https://github.com/settings/tokens)
-3. 点击"Generate new token" > "Fine-grained tokens" or "Generate new token (classic)"
-4. 在"Note"字段给您的Token起一个描述性名称，如"NCMP Cookie Refresh"
-5. 设置 Token 有效期
+#### 自动化如何工作
 
-#### 2. 选择正确的权限范围
-
-您只需要为 Token 配置最小必要的权限。
-如果使用 Fine-grained tokens (更精细的权限控制):
-
-1. 选择只对您的ncmp仓库有效
-2. 将 "secrets" 设为 "Read and write"
-
-如果使用 Generate new token (classic):
-
-**如果是公开仓库**，选择以下权限：
-
-- `repo` > `public_repo` (仅访问公开仓库)
-- `codespace` > `codespace:secrets`
-
-**如果是私有仓库**，选择以下权限：
-
-- `repo` (完整的仓库访问，包括私有仓库)
-- `codespace` > `codespace:secrets`
-
-#### 3. 保存Token
-
-1. 滚动到页面底部，点击"Generate token"
-2. **立即复制生成的token**（离开页面后将无法再次查看）
-3. 将复制的token添加到您fork的ncmp仓库的GitHub Secrets中，命名为`GH_TOKEN`
-
-#### 4. 添加额外的自动刷新Cookie所需Secrets
-
-在仓库的Secrets中添加以下内容：
-
-- `NETEASE_PHONE`: 您的网易云音乐账号手机号
-- 网易云音乐账号密码（2选1，强烈建议使用MD5加密密码）
-  - `NETEASE_PASSWORD`: 明文密码
-  - `NETEASE_MD5_PASSWORD`: MD5加密密码
-- `GH_TOKEN`: 刚才创建的GitHub Token
-
-#### 5. 启用自动刷新工作流
-
-- 确保仓库中`.github/workflows/refresh_cookie.yml`工作流已启用
-- 您可以在Actions页面手动运行"Cookie Refresh"工作流测试配置是否正确
+- **Refresh Cookie** 每周检查登录和音乐合伙人权限。登录有效时通过 [pyncm 的 LoginRefreshToken](https://github.com/lmc2007/pyncmfork/blob/cd2c4e52a76a02259d322c8bbd56d050510fdd88/pyncm/apis/login.py#L25-L32) 请求续期，不提交密码。Cookie 值未变化时不会写入，接口返回成功也不能证明延长了多久。未配置 `GH_TOKEN` 时仅检查有效的现有 Cookie。
+- **Auto Score** 每日先用现有 Cookie 评分。只有 Cookie 缺失或账号接口明确返回未登录时，才启动带登录凭据的恢复步骤。恢复后直接使用新会话完成当天评分，无需再跑一次工作流。
+- 两个工作流在确认需要登录后，每次运行最多提交一次密码。网络超时、异常响应及合伙人权限不足都会报告失败，保留原有 Secrets。
+- 新 Cookie 必须通过账号和任务权限检查后才会写入。GitHub 分别保存两个 Secret，第二项失败时脚本会尝试恢复第一项。即使写入失败，每日任务仍会使用已经验证的会话评分，并以非零状态退出提醒检查。
+- 如果网易云返回 `8821`，表示需要行为验证码。脚本会停止本次登录或续期，不重复提交密码。若现有 Cookie 仍能评分，可继续使用。若已失效，请在[网易云音乐网页版](https://music.163.com/)完成本人验证，按上文步骤更新同一会话的两项 Cookie。服务端要求人工验证时无法保证全程无人值守。
 
 ### 配置邮箱通知（可选）
 
@@ -191,8 +155,12 @@ ncmp(NetEase Cloud Music Partner/网易云音乐合伙人)
 - 邮箱密码为授权码，而非邮箱登录密码
 - 任务提交默认添加了 15-20 秒的等待时间，避免被检测异常
 - 建议使用 GitHub Actions 的定时任务功能，避免遗漏每日任务
-- 网易云音乐的 Cookie 两周左右就会过期，建议配置邮箱以便及时收到失效通知
-- Cookie 自动刷新使用了[pyncm](https://github.com/mos9527/pyncm)库进行登陆，如果使用明文会自动将密码进行md5加密
+- Cookie 有效期由网易云决定，建议开启邮件通知。切勿在日志、截图或 Issue 中粘贴 Cookie、密码摘要或 Token。
+- 本地运行 `python main.py` 只使用已有 Cookie。`python refresh_cookie.py` 和 `python main.py --recover` 在配置写入权限后可更新 GitHub Secrets，不会改写本地配置文件。
+
+## 离线回归测试
+
+安装现有依赖后执行 `python -m unittest discover -v`。测试使用模拟 HTTP 和邮件，不读取真实账号，不登录、不评分、不写入仓库。单独运行 `tests/test_auto_score.py` 和 `tests/test_pyncm_login.py` 则会访问真实服务。
 
 ## 声明
 

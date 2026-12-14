@@ -18,7 +18,7 @@ class DailyTask(BaseTask):
                 self._process_tasks(task_data)
             return True
         except Exception as e:
-            self.logger.error(f"执行每日任务失败: {str(e)}")
+            self.logger.error(f"执行每日任务失败: {type(e).__name__}")
             return False
 
     def _get_daily_tasks(self) -> Tuple[bool, Dict]:

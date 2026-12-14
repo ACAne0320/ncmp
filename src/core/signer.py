@@ -112,14 +112,10 @@ class Signer:
                 "encSecKey": self._get_enc_sec_key()
             }
             
-            self.logger.debug(f"评分请求数据: {data}")
-            
             response = self.session.post(
                 url=f'{self.sign_url}?csrf_token={csrf}',
                 data=params
             ).json()
-            
-            self.logger.debug(f"评分响应数据: {response}")
             
             if response["code"] == 200:
                 self.logger.info(f'{work["name"]}「{work["authorName"]}」评分完成：{score}分')
@@ -133,8 +129,8 @@ class Signer:
                 elif response["code"] == 405 and "资源状态异常" in error_msg:
                     self.logger.warning(f'歌曲「{work["name"]}」资源状态异常，跳过')
                 else:
-                    raise RuntimeError(f"评分失败: {error_msg} (响应码: {response.get('code')})")
+                    raise RuntimeError("评分请求被拒绝")
                 
         except Exception as e:
-            self.logger.error(f'歌曲「{work["name"]}」评分异常：{str(e)}')
-            raise RuntimeError(f"评分过程出错: {str(e)}") 
+            self.logger.error(f'歌曲「{work["name"]}」评分异常（{type(e).__name__}）')
+            raise RuntimeError("评分过程出错") from e
