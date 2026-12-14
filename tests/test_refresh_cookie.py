@@ -384,14 +384,19 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(result.exception.code, 1)
 
     def test_cli_daily_recovery_scores_with_new_cookie_and_redacts_debug_output(self):
-        os.environ.update(WAIT_TIME_MIN="0", WAIT_TIME_MAX="0")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        os.environ.update(WAIT_TIME_MIN="0", WAIT_TIME_MAX="0", NCMP_STATE_DIR=folder.name)
         work = {"name": "demo", "id": 13, "authorName": "demo"}
         daily = {
             "id": 23,
             "count": 1,
             "completedCount": 0,
             "works": [{"completed": False, "work": work}],
+            "dailyTaskScoreLimit": {"dailyMaxExtendEvaluateScore": 0},
         }
+        done = {**daily, "completedCount": 1, "works": [{"completed": True, "work": work}]}
+        home = {"period": 2, "week": 2}
         self.replies(
             EXPIRED,
             response(OK, cookies=ROTATED),
@@ -401,15 +406,18 @@ class RefreshTests(unittest.TestCase):
             response({}, 204),
             response({}, 204),
             {"code": 200, "data": daily},
-            {"code": 200, "debug": "private-redirect"},
-            {"code": 200, "data": []},
+            {"code": 200, "data": {**home, "integral": {"currentWeekIntegral": 0}}},
+            {"code": 200, "data": {"evaluateRes": True}, "debug": "private-redirect"},
+            {"code": 200, "data": done},
+            {"code": 200, "data": {**home, "integral": {"currentWeekIntegral": 8}}},
+            {"code": 200, "data": {}},
         )
         with patch.object(sys, "argv", ["main.py", "--recover"]):
             with self.assertLogs(level="DEBUG") as logs, self.assertRaises(SystemExit) as result:
                 runpy.run_path(score.__file__, run_name="__main__")
         self.assertEqual(result.exception.code, 0)
         self.assertEqual(self.paths.count(LOGIN), 1)
-        post = self.send.call_args_list[-2].args[0]
+        post, = (call.args[0] for call in self.send.call_args_list if "/work/evaluate?" in call.args[0].url)
         self.assertIn("/work/evaluate?", post.url)
         self.assertIn(ROTATED["__csrf"], post.url)
         self.assertIn(ROTATED["MUSIC_U"], post.headers["Cookie"])

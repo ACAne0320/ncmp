@@ -1,5 +1,6 @@
 # 配置文件
 config/setting.json
+.ncmp/
 
 # Python
 __pycache__/

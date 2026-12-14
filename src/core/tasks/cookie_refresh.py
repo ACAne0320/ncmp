@@ -17,6 +17,7 @@ class CookieRefreshTask:
         self.config = config
         self.logger = logger
         self.notifier = notifier
+        self.user_id = None
 
     def execute(self, session: requests.Session, *, renew: bool = True) -> bool:
         """每周尝试续期。每日恢复则只在确认失效时登录，供同一次评分复用。"""
@@ -24,6 +25,7 @@ class CookieRefreshTask:
         current.apply(session)
         validator = CookieValidator(session, self.logger)
         logged_in = validator.is_logged_in()
+        self.user_id = validator.user_id
         if logged_in:
             validator.check_task_access()
             if not renew:
@@ -68,6 +70,7 @@ class CookieRefreshTask:
             raise CookieError("续期前后的账号不一致，已停止更新 Secrets。")
         validator.check_task_access()
 
+        self.user_id = validator.user_id
         github = GitHubService(self.logger, token, repo)
         if not github.update_cookies(updated.secrets(), current.secrets()):
             raise CookieSaveError(
