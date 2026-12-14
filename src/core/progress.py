@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .errors import TaskError, UncertainSubmission
 from .evaluation import TOTALS, valid_report
+from .experiment import TRIAL_TAG, combine_trials, is_trial, next_arm, valid_slots, valid_trial
 from .tasks.daily import valid_id
 
 
@@ -74,8 +75,12 @@ def _count(value):
 
 
 def _rating(pair):
-    return (isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int
-            and 1 <= pair[0] <= 5 and type(pair[1]) is bool)
+    # Two fields for ordinary scores. The old 3/4 trial stored the integer 4.
+    if not (isinstance(pair, list) and len(pair) in (2, 3) and type(pair[0]) is int
+            and 1 <= pair[0] <= 5 and type(pair[1]) is bool):
+        return False
+    return (len(pair) == 2 or is_trial(pair)
+            or (type(pair[2]) is int and pair[2] == 4 and pair[0] in (3, 4)))
 
 
 def _unique_refs(items):
@@ -114,8 +119,9 @@ def _valid_day(day):
         and _unique_refs(day.get("prior", [])) and len(day.get("prior", [])) <= day["extra"]
         and isinstance(ratings, dict) and all(
             _ref(k) and _rating(pair) and (not pair[1] or k in observed) for k, pair in ratings.items())
-        and ("pending" not in day or (isinstance(pending, list) and len(pending) == 3
+        and ("pending" not in day or (isinstance(pending, list) and len(pending) in (3, 4)
              and _ref(pending[0]) and pending[0] not in ratings and _rating(pending[1:])))
+        and valid_slots(list(ratings.values()) + ([pending[1:]] if pending else []))
     )
 
 
@@ -124,7 +130,12 @@ def load_state(content):
         data = json.loads(content)
         if isinstance(data, dict) and data.get("version") == "legacy-day" and _valid_import(data):
             return data
-        if not (isinstance(data, dict) and set(data) == {"version", "salt", "owner", "days", "weeks"}
+        required = {"version", "salt", "owner", "days", "weeks"}
+        if not (isinstance(data, dict) and required <= data.keys() <= required | {"trial_archive", "five_star_archive"}
+                and ("trial_archive" not in data or (valid_trial(data["trial_archive"])
+                     and "partial" not in data["trial_archive"]))
+                and ("five_star_archive" not in data or (valid_trial(data["five_star_archive"])
+                     and "partial" in data["five_star_archive"]))
                 and type(data["version"]) is int and data["version"] == 1
                 and _ref(data["salt"]) and _ref(data["owner"])
                 and isinstance(data["days"], dict) and len(data["days"]) <= 14
@@ -135,7 +146,7 @@ def load_state(content):
                 raise ValueError
         for key, week in data["weeks"].items():
             if not (re.fullmatch(r"[1-9]\d{0,3}-[1-4]", key) and valid_report(week)
-                    and week.keys() <= set(TOTALS) | {"groups", "replay", "tracked", "notified"}
+                    and week.keys() <= set(TOTALS) | {"groups", "replay", "tracked", "notified", "trial"}
                     and _count(week["tracked"]) and type(week.get("notified", False)) is bool
                     and ("groups" not in week or week["tracked"] == week["evaluateCount"])):
                 raise ValueError
@@ -196,6 +207,17 @@ class Progress:
         finally:
             Path(tmp.name).unlink(missing_ok=True)
 
+    def remember_week(self, week, report):
+        self.weeks[week] = report
+        while len(self.weeks) > 12:
+            oldest = min(self.weeks, key=lambda w: tuple(map(int, w.split("-"))))
+            trial = self.weeks.pop(oldest).get("trial")
+            if trial is not None and "partial" in trial:
+                self.data["five_star_archive"] = combine_trials(self.data.get("five_star_archive"), trial)
+
+    def trial_totals(self):
+        return combine_trials(self.data.get("five_star_archive"), *(r.get("trial") for r in self.weeks.values()))
+
     def check_date(self):
         if today() != self.date:
             raise TaskError("已跨过北京时间零点，停止使用昨日任务。")
@@ -216,8 +238,28 @@ class Progress:
             "prior": initial["prior"], "extra": len(initial["prior"]),
         }
 
-    def begin(self, week, points, daily):
+    def _prior_works(self, week, trial):
+        """Do not assign a returning work to a second arm after a date change."""
+        refs = set()
+        for day in self.days.values():
+            if day is self.day or day["week"] != week:
+                continue
+            refs.update(key for key, row in day["ratings"].items() if trial or len(row) == 3)
+            if trial:
+                refs.update(day["observed"])
+            pending = day.get("pending")
+            if pending and (trial or len(pending) == 4):
+                refs.add(pending[0])
+        return refs
+
+    def begin(self, week, points, daily, *, trial=False):
         self.check_date()
+        self.prior_works = self._prior_works(week, trial)
+        if any(not row["completed"] and self.ref(row["work"]) in self.prior_works for row in daily.rows):
+            raise TaskError("基础列表包含本周已评或待确认的作品，未重复提交。")
+        if trial:
+            # This also protects manually completed daily rows in the extra list.
+            self.prior_works.update(self.ref(row["work"]) for row in daily.rows if row["completed"])
         task = fingerprint(self.salt, f"{daily.task_id}:{daily.count}:{daily.points}:"
                                       f"{daily.extra_points}:{daily.extra_limit}")
         if self.day is None:
@@ -269,7 +311,7 @@ class Progress:
                         and legacy_ref(self.salt, row["work"]) not in self.day["prior"]):
                     raise TaskError("额外任务出现旧进度之外的已完成作品，未追加评分。")
                 if pending and pending[0] == ref and pending[2] == extra:
-                    if row.get("score") == pending[1]:
+                    if type(row.get("score")) in (int, float) and row["score"] == pending[1]:
                         self.day["ratings"][ref] = pending[1:]
                     if extra:
                         self.day["extra"] += 1
@@ -291,7 +333,7 @@ class Progress:
         self.check_date()
         ref = self.ref(work)
         attempted = self.day.setdefault("attempted", [])
-        if ref in attempted or ref in self.day["ratings"] or ref in self.day["observed"]:
+        if ref in self.prior_works or ref in attempted or ref in self.day["ratings"] or ref in self.day["observed"]:
             return False
         if "prior" in self.day and legacy_ref(self.salt, work) in self.day["prior"]:
             return False
@@ -304,22 +346,27 @@ class Progress:
         if ref in self.day["ratings"] or self.day.get("pending"):
             raise TaskError("存在重复作品或未确认的提交，已停止评分。")
 
-        def mark(score):
+        def choose_arm(is_extra):
+            return next_arm(self.salt, self.date.isoformat(), self.day["ratings"], is_extra)
+
+        def mark(score, trial):
             self.check_date()
             self.day["pending"] = [ref, score, extra]
+            if trial:
+                self.day["pending"].append(TRIAL_TAG)
             self.save()
 
         try:
-            receipt = signer.sign(work, is_extra=extra, before_send=mark)
+            receipt = signer.sign(work, is_extra=extra, before_send=mark, choose_arm=choose_arm)
         except UncertainSubmission:
             raise  # Keep the durable marker. Never retry an ambiguous write.
         except TaskError:
             self.day.pop("pending", None)
             self.save()
             raise
-        self.day.pop("pending", None)
+        pending = self.day.pop("pending")
         if receipt.accepted:
-            self.day["ratings"][ref] = [receipt.score, extra]
+            self.day["ratings"][ref] = pending[1:]
             if extra:
                 self.day["observed"].append(ref)
                 self.day["extra"] += 1

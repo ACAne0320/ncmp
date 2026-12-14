@@ -57,7 +57,7 @@ class SettlementTests(unittest.TestCase):
         result = self.summarize()
         self.assertEqual(result["accuracyIntegral"], 4)
         self.assertEqual(result["groups"], {"3": [1, 2], "4": [1, 3], "daily": [1, 2], "extra": [1, 3]})
-        self.assertEqual(result["replay"], {"3": [2, 3], "4": [1, 4]})
+        self.assertEqual(result["replay"], {"1": [0, 3], "2": [0, 3], "3": [2, 3], "4": [1, 4], "5": [0, 3]})
         self.assertTrue(valid_report(result))
         self.assertNotIn("never-persist", json.dumps(result) + format_week("9-4", result))
         self.assertNotIn("avgScore", json.dumps(result))

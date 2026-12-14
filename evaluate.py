@@ -19,12 +19,15 @@ def main(argv=None):
     if os.getenv("GITHUB_ACTIONS") == "true":
         parser.error("本地评估含个人统计数据，禁止直接写入 Actions 日志。")
     try:
+        archived_trial = None
         if args.csv:
             with open(args.csv, encoding="utf-8-sig", newline="") as file:
                 weeks = read_csv(file)
         else:
-            weeks = load_state(progress_path().read_bytes())["weeks"]
-        result = aggregate(weeks)
+            state = load_state(progress_path().read_bytes())
+            weeks = state["weeks"]
+            archived_trial = state.get("five_star_archive")
+        result = aggregate(weeks, archived_trial=archived_trial)
     except (OSError, ValueError, KeyError, TypeError, TaskError, csv.Error):
         print("没有可用的已结算周报，或周次、分组计数不一致。请检查本地进度或 CSV。", file=sys.stderr)
         return 1

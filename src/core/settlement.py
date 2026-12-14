@@ -3,7 +3,8 @@
 import os
 
 from .errors import TaskError
-from .evaluation import CANDIDATES, TOTALS, aggregate, format_results, valid_counts
+from .evaluation import CANDIDATES, TOTALS, aggregate, format_results, format_trial, valid_counts
+from .experiment import trial_counts
 from .partner import SECTION, matches_week
 from .progress import fingerprint
 from .tasks.daily import valid_id
@@ -48,20 +49,30 @@ def _replay(report, ratings, salt, groups):
     return replay
 
 
-def _linked_groups(report, ratings, salt, hits):
-    """Never treat an incomplete positive-only list as a list of misses."""
+def _linked_hits(report, ratings, salt, counts):
+    """Require a complete positive list, even when only a subset was enrolled."""
     rows = report.get("accurateWorks")
-    if not isinstance(rows, list) or len(rows) != hits:
+    if not isinstance(rows, list) or len(rows) != counts["accurateCount"]:
         return None
     matched = set()
     for row in rows:
         key = _work_key(row, salt)
-        if (key not in ratings or key in matched or type(row.get("score")) not in (int, float)
-                or row["score"] != ratings[key][0]):
+        if (key is None or key in matched or type(row.get("score")) not in (int, float)
+                or row["score"] not in (1, 2, 3, 4, 5)
+                or (key in ratings and row["score"] != ratings[key][0])):
             return None
         matched.add(key)
+    # Extra hits must fit in the platform's count of untracked works. This
+    # permits a hand-rated work without treating missing positives as misses.
+    if len(matched - ratings.keys()) > counts["evaluateCount"] - len(ratings):
+        return None
+    return matched & ratings.keys()
+
+
+def _linked_groups(ratings, matched):
     groups = {}
-    for key, (score, extra) in ratings.items():
+    for key, entry in ratings.items():
+        score, extra = entry[:2]
         for label in (str(score), "extra" if extra else "daily"):
             group = groups.setdefault(label, [0, 0])
             group[0] += int(key in matched)
@@ -73,29 +84,39 @@ def weekly_summary(progress, week, report):
     if not valid_counts(report.get("evaluation")):
         raise TaskError("周报缺少可信的结算数据。")
     data = {key: report["evaluation"][key] for key in TOTALS}
-    records = [(key, row) for d in progress.days.values() if d["week"] == week
-               for key, row in d["ratings"].items()]
+    days = [day for day in progress.days.values() if day["week"] == week]
+    records = [item for day in days for item in day["ratings"].items()]
     data["tracked"] = len(records)
     ratings = dict(records)
-    if len(ratings) == len(records) == data["evaluateCount"]:
-        groups = _linked_groups(report, ratings, progress.salt, data["accurateCount"])
-        if groups is not None:
-            data["groups"] = groups
-            data["replay"] = _replay(report, ratings, progress.salt, groups)
+    matched = None
+    if len(ratings) == len(records) <= data["evaluateCount"]:
+        matched = _linked_hits(report, ratings, progress.salt, data)
+    if matched is not None and len(records) == data["evaluateCount"]:
+        data["groups"] = _linked_groups(ratings, matched)
+        data["replay"] = _replay(report, ratings, progress.salt, data["groups"])
+    trial = trial_counts(days, matched)
+    if trial is not None:
+        data["trial"] = trial
     return data
 
 
-def format_week(week, report):
+def format_week(week, report, cumulative=None):
     period, number = week.split("-")
     lines = [f"第 {period} 期第 {number} 周", format_results(aggregate({week: report}))]
     if "groups" not in report:
-        lines.append(f"脚本记录 {report['tracked']} 首，无法完整匹配本周明细，暂不计算分组命中率。")
+        lines.append(f"脚本记录 {report['tracked']} 首，无法完整匹配本周明细，暂不计算全周星级和任务分组。")
+    if cumulative and cumulative != report.get("trial"):
+        lines.append(format_trial(cumulative, title="五档对照累计"))
     return "\n".join(lines)
 
 
 def update_weekly(reader, progress, current, logger, config, notifier):
     week = _week_before(current)
-    if week not in progress.weeks:
+    previous = progress.weeks.get(week)
+    previous_trial = previous.get("trial", {}) if previous else {}
+    # Totals can arrive before the list that identifies individual hits.
+    # Refresh incomplete evidence while this week is still in the local journal.
+    if previous is None or ("partial" in previous_trial and previous_trial["unmatched"]):
         latest = reader.read("latest")
         if latest is None and reader.codes.get("latest") != "no_data":
             raise TaskError("评分已核对，但未能读取结算周次。")
@@ -107,18 +128,23 @@ def update_weekly(reader, progress, current, logger, config, notifier):
         raw = reader.read("week", section)
         if not matches_week(raw, section):
             raise TaskError("评分已核对，但周报期号或周次不符，未保存错误数据。")
-        progress.weeks[week] = weekly_summary(progress, week, raw)
-        while len(progress.weeks) > 12:
-            del progress.weeks[next(iter(progress.weeks))]
+        summary = weekly_summary(progress, week, raw)
+        if previous is not None:
+            if summary["tracked"] != previous["tracked"] or "trial" not in summary:
+                raise TaskError("已保存的记录发生变化，无法重新核对上周对照，已保留原周报。")
+            if previous.get("notified"):
+                summary["notified"] = True
+        progress.remember_week(week, summary)
         progress.save()
         if os.getenv("GITHUB_ACTIONS") == "true":
             logger.info("已汇总上一周的结算数据，公开日志不展示个人统计。")
         else:
-            logger.info(format_week(week, progress.weeks[week]))
+            logger.info(format_week(week, progress.weeks[week], progress.trial_totals()))
 
     report = progress.weeks[week]
     if config.get("weekly_report") and notifier and not report.get("notified"):
-        if not notifier.send_notification("网易云音乐合伙人 - 上周结算", format_week(week, report)):
+        if not notifier.send_notification("网易云音乐合伙人 - 上周结算",
+                                          format_week(week, report, progress.trial_totals())):
             raise TaskError("评分及周报已核对，但周报邮件未发送成功。")
         report["notified"] = True
         progress.save()
